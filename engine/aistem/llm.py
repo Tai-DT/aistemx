@@ -194,72 +194,91 @@ def text(
 # --------------------------------------------------------------------------
 # Cloudflare Workers AI Provider (DeepSeek R1 / Llama 3.3 / Llama 3.1)
 # --------------------------------------------------------------------------
+_cf_cached_acct: str | None = None
+_cf_cached_token: str | None = None
+_cf_cached_exp: float | None = None
+
+
 def _get_cloudflare_auth(force_refresh: bool = False) -> tuple[str, str]:
     """Lấy Account ID và Bearer Token cho Cloudflare Workers AI với cơ chế tự động gia hạn token."""
-    acct = os.environ.get("CF_ACCOUNT_ID") or "538f170a4371858f97066cf05483b585"
-    token = os.environ.get("CF_API_TOKEN")
+    global _cf_cached_acct, _cf_cached_token, _cf_cached_exp
+    import time
+    from datetime import datetime, timezone
 
-    if force_refresh:
-        token = None
-        os.environ.pop("CF_API_TOKEN", None)
+    # 1. Nếu có token tĩnh do người dùng cấu hình thủ công (không phải OAuth token bắt đầu bằng cfoat_)
+    static_token = os.environ.get("CF_API_TOKEN") or os.environ.get("CLOUDFLARE_API_TOKEN")
+    if static_token and not static_token.startswith("cfoat_") and not force_refresh:
+        acct = os.environ.get("CF_ACCOUNT_ID") or "538f170a4371858f97066cf05483b585"
+        return acct, static_token
+
+    # 2. Kiểm tra token đã cache còn hạn không (gia hạn sớm 5 phút)
+    now_ts = time.time()
+    if not force_refresh and _cf_cached_token and _cf_cached_exp and (now_ts + 300 < _cf_cached_exp):
+        return _cf_cached_acct or "538f170a4371858f97066cf05483b585", _cf_cached_token
 
     candidates = [
         Path.home() / "Library/Preferences/.wrangler/config/default.toml",
         Path.home() / ".wrangler/config/default.toml",
     ]
 
-    # Nếu token chưa có hoặc force_refresh hoặc là OAuth token có nguy cơ hết hạn
-    if not token or force_refresh:
-        if force_refresh:
+    clean_env = dict(os.environ)
+    clean_env.pop("CF_API_TOKEN", None)
+    clean_env.pop("CLOUDFLARE_API_TOKEN", None)
+
+    for cfg in candidates:
+        if cfg.exists():
             try:
-                import subprocess
-                subprocess.run(["npx", "wrangler", "whoami"], capture_output=True, timeout=20)
+                import tomllib
+                with open(cfg, "rb") as f:
+                    wdata = tomllib.load(f)
+
+                exp_str = wdata.get("expiration_time")
+                is_expired = force_refresh
+                exp_ts = 0.0
+                if exp_str:
+                    try:
+                        clean_exp = exp_str.replace("Z", "+00:00")
+                        exp_dt = datetime.fromisoformat(clean_exp)
+                        exp_ts = exp_dt.timestamp()
+                        if now_ts + 300 >= exp_ts:
+                            is_expired = True
+                    except Exception:
+                        pass
+
+                if is_expired:
+                    try:
+                        import subprocess
+                        subprocess.run(
+                            ["npx", "wrangler", "whoami"],
+                            env=clean_env,
+                            capture_output=True,
+                            timeout=25,
+                        )
+                        with open(cfg, "rb") as f2:
+                            wdata = tomllib.load(f2)
+                        new_exp_str = wdata.get("expiration_time")
+                        if new_exp_str:
+                            clean_exp = new_exp_str.replace("Z", "+00:00")
+                            exp_ts = datetime.fromisoformat(clean_exp).timestamp()
+                    except Exception:
+                        pass
+
+                token = wdata.get("oauth_token")
+                acct = wdata.get("account_id") or os.environ.get("CF_ACCOUNT_ID") or "538f170a4371858f97066cf05483b585"
+                if token and acct:
+                    _cf_cached_token = token
+                    _cf_cached_acct = acct
+                    _cf_cached_exp = exp_ts if exp_ts > 0 else (now_ts + 3600)
+                    return acct, token
             except Exception:
                 pass
 
-        for cfg in candidates:
-            if cfg.exists():
-                try:
-                    import tomllib
-                    from datetime import datetime, timezone
+    if _cf_cached_token and _cf_cached_acct:
+        return _cf_cached_acct, _cf_cached_token
 
-                    with open(cfg, "rb") as f:
-                        wdata = tomllib.load(f)
-                    
-                    exp_str = wdata.get("expiration_time")
-                    is_expired = False
-                    if exp_str:
-                        try:
-                            clean_exp = exp_str.replace("Z", "+00:00")
-                            exp_dt = datetime.fromisoformat(clean_exp)
-                            if datetime.now(timezone.utc) >= exp_dt:
-                                is_expired = True
-                        except Exception:
-                            pass
-
-                    if is_expired:
-                        try:
-                            import subprocess
-                            subprocess.run(["npx", "wrangler", "whoami"], capture_output=True, timeout=20)
-                            with open(cfg, "rb") as f2:
-                                wdata = tomllib.load(f2)
-                        except Exception:
-                            pass
-
-                    token = wdata.get("oauth_token") or token
-                    acct = wdata.get("account_id") or acct
-                    if token and acct:
-                        os.environ["CF_API_TOKEN"] = token
-                        os.environ["CF_ACCOUNT_ID"] = acct
-                        break
-                except Exception:
-                    pass
-
-    if not acct or not token:
-        raise LLMUnavailable(
-            "Chưa cấu hình Cloudflare Workers AI. Hãy đăng nhập Wrangler hoặc đặt CF_ACCOUNT_ID và CF_API_TOKEN."
-        )
-    return acct, token
+    raise LLMUnavailable(
+        "Chưa cấu hình Cloudflare Workers AI. Hãy đăng nhập Wrangler hoặc đặt CF_ACCOUNT_ID và CF_API_TOKEN."
+    )
 
 
 CF_MODEL_MAP = {
@@ -330,6 +349,7 @@ def cloudflare_chat(
                 )
                 if resp.status_code == 401:
                     acct, token = _get_cloudflare_auth(force_refresh=True)
+                    url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{target_model}"
                     resp = client.post(
                         url,
                         headers={"Authorization": f"Bearer {token}"},
@@ -405,6 +425,7 @@ def cloudflare_chat_stream(
             with client.stream("POST", url, headers={"Authorization": f"Bearer {token}"}, json=body) as resp:
                 if resp.status_code == 401:
                     acct, token = _get_cloudflare_auth(force_refresh=True)
+                    url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{target_model}"
                     with client.stream("POST", url, headers={"Authorization": f"Bearer {token}"}, json=body) as resp2:
                         for line in resp2.iter_lines():
                             if line and line.startswith("data:"):

@@ -90,6 +90,30 @@ export const ExamsTab = () => {
     }
   };
 
+  const checkAnswerCorrect = (userAns: string | undefined, p: Problem): boolean => {
+    if (!userAns) return false;
+    const userTrim = userAns.trim().toLowerCase();
+    const correctTrim = (p.answer || '').trim().toLowerCase();
+    if (userTrim === correctTrim) return true;
+    if (p.answer_numeric !== undefined && p.answer_numeric !== null) {
+      try {
+        const val = parseFloat(userTrim.replace(',', '.'));
+        const target = Number(p.answer_numeric);
+        if (!isNaN(val) && !isNaN(target)) {
+          const tol = p.tolerance ?? 0.01;
+          if (Math.abs(target) < 1e-9) {
+            return Math.abs(val) < 1e-4;
+          }
+          const relErr = Math.abs(val - target) / Math.abs(target);
+          return relErr <= tol || Math.abs(val - target) <= tol;
+        }
+      } catch {
+        // fallback
+      }
+    }
+    return false;
+  };
+
   const handleSelectAnswer = (problemId: string, choiceKey: string) => {
     if (!examSession || examSession.submitted) return;
     setExamSession((prev) => {
@@ -106,7 +130,7 @@ export const ExamsTab = () => {
     let correctCount = 0;
     session.problems.forEach((p) => {
       const userAns = session.answers[p.id];
-      if (userAns && userAns.toUpperCase() === p.answer.trim().toUpperCase()) {
+      if (checkAnswerCorrect(userAns, p)) {
         correctCount++;
       }
     });
@@ -136,8 +160,8 @@ export const ExamsTab = () => {
 
   // NẾU ĐANG TRONG PHÒNG THI
   if (examSession && activeExam) {
-    const correctCount = examSession.problems.filter(
-      (p) => examSession.answers[p.id]?.toUpperCase() === p.answer.trim().toUpperCase()
+    const correctCount = examSession.problems.filter((p) =>
+      checkAnswerCorrect(examSession.answers[p.id], p)
     ).length;
 
     return (
@@ -254,131 +278,267 @@ export const ExamsTab = () => {
         )}
 
         {/* Questions List */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {examSession.problems.map((p, idx) => {
-            const userChoice = examSession.answers[p.id];
-            const isCorrect = userChoice?.toUpperCase() === p.answer.trim().toUpperCase();
+        {examSession.problems.length === 0 ? (
+          <div
+            className="glass-panel"
+            style={{
+              padding: '48px 24px',
+              textAlign: 'center',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '16px',
+            }}
+          >
+            <div
+              style={{
+                width: '64px',
+                height: '64px',
+                borderRadius: '50%',
+                background: 'rgba(239, 68, 68, 0.1)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#ef4444',
+              }}
+            >
+              <XCircle size={32} />
+            </div>
+            <h3 style={{ fontSize: '1.25rem', fontWeight: 700 }}>Chưa có câu hỏi cho đề thi này</h3>
+            <p style={{ color: 'var(--text-secondary)', maxWidth: '480px', fontSize: '0.9rem' }}>
+              Hệ thống đang chuẩn bị và đồng bộ đề thi chuẩn cho kỳ thi này. Vui lòng quay lại danh sách hoặc chọn kỳ thi khác.
+            </p>
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                setExamSession(null);
+                setActiveExam(null);
+              }}
+            >
+              <ChevronLeft size={16} />
+              <span>Quay lại danh sách đề thi</span>
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            {examSession.problems.map((p, idx) => {
+              const userChoice = examSession.answers[p.id];
+              const isCorrect = checkAnswerCorrect(userChoice, p);
 
-            return (
-              <div
-                key={p.id}
-                className="glass-panel"
-                style={{
-                  padding: '24px',
-                  borderLeft: examSession.submitted
-                    ? isCorrect
-                      ? '4px solid #10b981'
-                      : '4px solid #f43f5e'
-                    : '4px solid var(--border-subtle)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '14px' }}>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <span className="badge badge-indigo">Câu {idx + 1}</span>
-                    <span className="badge badge-amber">Độ khó: {p.difficulty || 2}/5</span>
+              return (
+                <div
+                  key={p.id}
+                  className="glass-panel"
+                  style={{
+                    padding: '24px',
+                    borderLeft: examSession.submitted
+                      ? isCorrect
+                        ? '4px solid #10b981'
+                        : '4px solid #f43f5e'
+                      : '4px solid var(--border-subtle)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '14px' }}>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <span className="badge badge-indigo">Câu {idx + 1}</span>
+                      <span className="badge badge-amber">Độ khó: {p.difficulty || 2}/5</span>
+                    </div>
+
+                    {examSession.submitted && (
+                      <div>
+                        {isCorrect ? (
+                          <span className="badge badge-emerald">
+                            <CheckCircle2 size={13} /> Đúng (+1 câu)
+                          </span>
+                        ) : (
+                          <span className="badge badge-rose">
+                            <XCircle size={13} /> Sai (Đáp án: {p.answer}{p.answer_unit ? ` ${p.answer_unit}` : ''})
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {examSession.submitted && (
-                    <div>
-                      {isCorrect ? (
-                        <span className="badge badge-emerald">
-                          <CheckCircle2 size={13} /> Đúng (+1 câu)
-                        </span>
-                      ) : (
-                        <span className="badge badge-rose">
-                          <XCircle size={13} /> Sai (Đáp án: {p.answer})
-                        </span>
-                      )}
+                  <div style={{ fontSize: '1.05rem', lineHeight: 1.6, marginBottom: '18px' }}>
+                    <MathView content={p.statement_vi} />
+                  </div>
+
+                  {/* Multiple Choices */}
+                  {p.choices && p.choices.length >= 2 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      {p.choices.map((c) => {
+                        const isSelected = userChoice === c.key;
+                        const isKeyCorrect = c.key.toUpperCase() === p.answer.trim().toUpperCase();
+
+                        let btnStyle: React.CSSProperties = {
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '12px',
+                          padding: '12px 16px',
+                          borderRadius: 'var(--radius-md)',
+                          background: 'rgba(255, 255, 255, 0.03)',
+                          border: '1px solid var(--border-subtle)',
+                          cursor: examSession.submitted ? 'default' : 'pointer',
+                          textAlign: 'left',
+                        };
+
+                        if (examSession.submitted) {
+                          if (isKeyCorrect) {
+                            btnStyle = { ...btnStyle, background: 'rgba(16, 185, 129, 0.15)', border: '1px solid #10b981' };
+                          } else if (isSelected && !isKeyCorrect) {
+                            btnStyle = { ...btnStyle, background: 'rgba(244, 63, 94, 0.15)', border: '1px solid #f43f5e' };
+                          }
+                        } else if (isSelected) {
+                          btnStyle = { ...btnStyle, background: 'rgba(99, 102, 241, 0.15)', border: '1px solid var(--accent-primary)' };
+                        }
+
+                        return (
+                          <div key={c.key}>
+                            <div
+                              style={btnStyle}
+                              onClick={() => handleSelectAnswer(p.id, c.key)}
+                              className={!examSession.submitted ? 'choice-hover' : ''}
+                            >
+                              <div
+                                style={{
+                                  width: '28px',
+                                  height: '28px',
+                                  borderRadius: '50%',
+                                  background: isSelected ? 'var(--accent-primary)' : 'rgba(255, 255, 255, 0.1)',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontWeight: 700,
+                                  fontSize: '0.85rem',
+                                }}
+                              >
+                                {c.key}
+                              </div>
+                              <div style={{ flex: 1 }}>
+                                <MathView content={c.text} />
+                              </div>
+                            </div>
+
+                            {/* Show Why Wrong Distractor if Incorrect */}
+                            {examSession.submitted && isSelected && !isKeyCorrect && c.why_wrong && (
+                              <div
+                                style={{
+                                  marginTop: '6px',
+                                  marginLeft: '40px',
+                                  padding: '8px 12px',
+                                  borderRadius: 'var(--radius-sm)',
+                                  background: 'rgba(244, 63, 94, 0.08)',
+                                  borderLeft: '3px solid #f43f5e',
+                                  fontSize: '0.84rem',
+                                  color: '#fda4af',
+                                }}
+                              >
+                                ⚠️ <strong>Bẫy lý thuyết:</strong> {c.why_wrong}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    /* Short-answer / Numerical input */
+                    <div style={{ marginTop: '12px' }}>
+                      <label style={{ display: 'block', fontSize: '0.88rem', color: 'var(--text-secondary)', marginBottom: '8px' }}>
+                        Nhập câu trả lời / giá trị số:
+                      </label>
+                      <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          disabled={examSession.submitted}
+                          value={userChoice || ''}
+                          onChange={(e) => handleSelectAnswer(p.id, e.target.value)}
+                          placeholder="Nhập kết quả (ví dụ: 19.5, 400)..."
+                          style={{
+                            flex: 1,
+                            maxWidth: '360px',
+                            padding: '10px 16px',
+                            borderRadius: 'var(--radius-md)',
+                            background: 'rgba(255, 255, 255, 0.05)',
+                            border: examSession.submitted
+                              ? isCorrect
+                                ? '1px solid #10b981'
+                                : '1px solid #f43f5e'
+                              : '1px solid var(--border-subtle)',
+                            color: 'var(--text-primary)',
+                            fontSize: '0.95rem',
+                            outline: 'none',
+                          }}
+                        />
+                        {p.answer_unit && (
+                          <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+                            {p.answer_unit}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Lời giải chi tiết khi đã nộp bài */}
+                  {examSession.submitted && p.solution_steps && p.solution_steps.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: '18px',
+                        padding: '16px 20px',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'rgba(99, 102, 241, 0.06)',
+                        border: '1px solid rgba(99, 102, 241, 0.25)',
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, fontSize: '0.95rem', color: '#a5b4fc', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Sparkles size={16} />
+                        <span>Lời giải chi tiết từng bước:</span>
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        {p.solution_steps.map((step, sIdx) => {
+                          const explain = typeof step === 'string' ? step : step.explain || '';
+                          const latex = typeof step === 'object' && step.latex ? step.latex : '';
+                          return (
+                            <div key={sIdx} style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', fontSize: '0.92rem' }}>
+                              <span
+                                style={{
+                                  minWidth: '22px',
+                                  height: '22px',
+                                  borderRadius: '50%',
+                                  background: 'rgba(99, 102, 241, 0.2)',
+                                  color: '#c7d2fe',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontSize: '0.78rem',
+                                  fontWeight: 700,
+                                  marginTop: '2px',
+                                }}
+                              >
+                                {sIdx + 1}
+                              </span>
+                              <div style={{ flex: 1 }}>
+                                {explain && (
+                                  <div style={{ color: 'var(--text-primary)', marginBottom: latex ? '4px' : '0' }}>
+                                    <MathView content={explain} />
+                                  </div>
+                                )}
+                                {latex && (
+                                  <div style={{ padding: '6px 12px', background: 'rgba(0, 0, 0, 0.25)', borderRadius: 'var(--radius-sm)', overflowX: 'auto' }}>
+                                    <MathView content={`$$${latex}$$`} />
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>
-
-                <div style={{ fontSize: '1.05rem', lineHeight: 1.6, marginBottom: '18px' }}>
-                  <MathView content={p.statement_vi} />
-                </div>
-
-                {/* Multiple Choices */}
-                {p.choices && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    {p.choices.map((c) => {
-                      const isSelected = userChoice === c.key;
-                      const isKeyCorrect = c.key.toUpperCase() === p.answer.trim().toUpperCase();
-
-                      let btnStyle: React.CSSProperties = {
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '12px',
-                        padding: '12px 16px',
-                        borderRadius: 'var(--radius-md)',
-                        background: 'rgba(255, 255, 255, 0.03)',
-                        border: '1px solid var(--border-subtle)',
-                        cursor: examSession.submitted ? 'default' : 'pointer',
-                        textAlign: 'left',
-                      };
-
-                      if (examSession.submitted) {
-                        if (isKeyCorrect) {
-                          btnStyle = { ...btnStyle, background: 'rgba(16, 185, 129, 0.15)', border: '1px solid #10b981' };
-                        } else if (isSelected && !isKeyCorrect) {
-                          btnStyle = { ...btnStyle, background: 'rgba(244, 63, 94, 0.15)', border: '1px solid #f43f5e' };
-                        }
-                      } else if (isSelected) {
-                        btnStyle = { ...btnStyle, background: 'rgba(99, 102, 241, 0.15)', border: '1px solid var(--accent-primary)' };
-                      }
-
-                      return (
-                        <div key={c.key}>
-                          <div
-                            style={btnStyle}
-                            onClick={() => handleSelectAnswer(p.id, c.key)}
-                            className={!examSession.submitted ? 'choice-hover' : ''}
-                          >
-                            <div
-                              style={{
-                                width: '28px',
-                                height: '28px',
-                                borderRadius: '50%',
-                                background: isSelected ? 'var(--accent-primary)' : 'rgba(255, 255, 255, 0.1)',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontWeight: 700,
-                                fontSize: '0.85rem',
-                              }}
-                            >
-                              {c.key}
-                            </div>
-                            <div style={{ flex: 1 }}>
-                              <MathView content={c.text} />
-                            </div>
-                          </div>
-
-                          {/* Show Why Wrong Distractor if Incorrect */}
-                          {examSession.submitted && isSelected && !isKeyCorrect && c.why_wrong && (
-                            <div
-                              style={{
-                                marginTop: '6px',
-                                marginLeft: '40px',
-                                padding: '8px 12px',
-                                borderRadius: 'var(--radius-sm)',
-                                background: 'rgba(244, 63, 94, 0.08)',
-                                borderLeft: '3px solid #f43f5e',
-                                fontSize: '0.84rem',
-                                color: '#fda4af',
-                              }}
-                            >
-                              ⚠️ <strong>Bẫy lý thuyết:</strong> {c.why_wrong}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   }

@@ -997,20 +997,86 @@ def list_exams():
 
 @app.get("/api/exams/{exam_id}")
 def get_exam_detail(exam_id: str):
-    """Chi tiết một kỳ thi và danh sách câu hỏi phù hợp."""
+    """Chi tiết một kỳ thi và danh sách câu hỏi phù hợp nhất từ kho 4,351 bài toán."""
     exams = get_exams()
     if exam_id not in exams:
         raise HTTPException(status_code=404, detail="Không tìm thấy kỳ thi")
 
     ex = dict(exams[exam_id])
-    # Tìm các bài tập có tag hoặc curriculum liên quan đến exam này
     exam_tag = exam_id.replace("exam.", "")
-    rel_probs = []
-    for p in get_problems().values():
-        if exam_tag in p.get("tags", []) or exam_id in p.get("tags", []):
-            rel_probs.append(p)
+    subject = ex.get("subject")
+    level = ex.get("level")
+    exam_formulas = set(ex.get("formulas_must_memorize") or [])
+    parts = set(re.split(r"[-._]+", exam_tag.lower()))
 
-    ex["sample_problems"] = rel_probs[:25]
+    probs = list(get_problems().values())
+    scored = []
+
+    for p in probs:
+        p_subject = p.get("subject")
+        if subject and p_subject != subject:
+            continue
+
+        score = 0
+        p_tags = set(p.get("tags") or [])
+        p_curr = set(p.get("curriculum") or [])
+        p_formulas = set(p.get("formulas_used") or [])
+
+        # 1. Trực tiếp có tag bài thi
+        if exam_tag in p_tags or exam_id in p_tags:
+            score += 100
+
+        # 2. Khớp các công thức bắt buộc phải nhớ của kỳ thi
+        common_f = exam_formulas.intersection(p_formulas)
+        if common_f:
+            score += len(common_f) * 15
+
+        # 3. Khớp chương trình đào tạo quốc tế (Curriculum)
+        if "ap" in parts and "ap" in p_curr:
+            score += 25
+        elif ("alevel" in parts or "a-level" in parts) and "a-level" in p_curr:
+            score += 25
+        elif any(k in parts for k in ["olympiad", "amc", "aime", "pho", "cho", "bho", "mho", "imo", "ipho", "icho", "ibo", "kangaroo", "sasmo", "putnam"]) and ("olympiad" in p_curr or "olympiad" in p_tags):
+            score += 25
+        elif "ib" in parts and "ib" in p_curr:
+            score += 25
+        elif ("sat" in parts or "act" in parts) and ("sat" in p_tags or "act" in p_tags or "vn-gdpt-2018" in p_curr or "ap" in p_curr):
+            score += 15
+
+        # 4. Trùng từ khóa tên kỳ thi và tag
+        common_tags = parts.intersection(p_tags)
+        if common_tags:
+            score += len(common_tags) * 8
+
+        # 5. Khớp cấp độ (thpt, dai-hoc, thcs)
+        if level and p.get("level") == level:
+            score += 5
+
+        # 6. Ưu tiên bài trắc nghiệm có đáp án lựa chọn để thi thử mượt mà
+        if p.get("type") == "trac-nghiem" and len(p.get("choices") or []) >= 2:
+            score += 10
+
+        if score > 0:
+            scored.append((score, p))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    # Dự phòng an toàn nếu chưa đủ câu hỏi: lấy thêm bài cùng môn học và cấp độ
+    if len(scored) < 25 and subject:
+        seen_ids = {p["id"] for _, p in scored}
+        fallback = [
+            p for p in probs
+            if p.get("subject") == subject
+            and p["id"] not in seen_ids
+            and (not level or p.get("level") == level)
+        ]
+        fallback.sort(key=lambda p: 1 if (p.get("choices") and len(p.get("choices")) >= 2) else 0, reverse=True)
+        for p in fallback:
+            scored.append((1, p))
+            if len(scored) >= 25:
+                break
+
+    ex["sample_problems"] = [p for _, p in scored[:25]]
     return ex
 
 
@@ -1462,12 +1528,30 @@ def ai_chat_endpoint(req: AIChatRequest):
     rag_context = "\n".join(rag_text_parts) if rag_text_parts else "Chưa có công thức trực tiếp tương ứng."
 
     mode = req.pedagogical_mode.lower()
-    if mode == "socratic":
+    solve_keywords = [
+        "giải", "giai", "lời giải", "loi giai", "hãy giải", "giải bài", "giai bai",
+        "giải giúp", "giai giup", "giải hộ", "giai ho", "hướng dẫn giải", "đáp án",
+        "dap an", "kết quả", "ket qua", "tính", "tinh", "tìm", "tim", "chứng minh",
+        "chung minh", "bài giải", "bài toán", "bai toan", "solve", "solution", "calculate"
+    ]
+    is_explicit_solve = any(k in q_lower for k in solve_keywords)
+
+    if is_explicit_solve:
+        pedagogical_instructions = (
+            "YÊU CẦU QUAN TRỌNG: NGƯỜI HỌC ĐANG YÊU CẦU GIẢI BÀI TOÁN / CẦN LỜI GIẢI CHI TIẾT.\n"
+            "- BẮT BUỘC trình bày LỜI GIẢI CHI TIẾT ĐẦY ĐỦ TỪNG BƯỚC rõ ràng, mạch lạc, chuẩn mực sư phạm.\n"
+            "- TUYỆT ĐỐI KHÔNG từ chối giải, không được chỉ hỏi ngược lại làm học sinh bế tắc.\n"
+            "- Cấu trúc lời giải hoàn chỉnh gồm 4 phần:\n"
+            "  1. **Tóm tắt đề bài & Định hướng**: Xác định giả thiết, kết luận và công thức/định lý nền tảng áp dụng.\n"
+            "  2. **Lời giải chi tiết từng bước**: Trình bày tuần tự từng bước biến đổi đại số, giải tích hoặc vật lý/hóa học; bắt buộc dùng công thức KaTeX ($...$ và $$...$$); thay số và tính toán rõ ràng.\n"
+            "  3. **Kết luận & Đáp số**: Đóng khung hoặc ghi rõ đáp số/kết quả cuối cùng.\n"
+            "  4. **Lưu ý & Bản chất STEM**: Nhấn mạnh bản chất khoa học hoặc mẹo tránh bẫy sai lầm để khắc sâu kiến thức."
+        )
+    elif mode == "socratic":
         pedagogical_instructions = (
             "CHẾ ĐỘ SƯ PHẠM: SOCRATIC (GỢI MỞ TƯ DUY — MẶC ĐỊNH HỌC ĐƯỜNG).\n"
-            "- TUYỆT ĐỐI KHÔNG giải hộ bài toán hoặc đưa đáp số cuối cùng ngay lập tức.\n"
-            "- Hãy đặt câu hỏi dẫn dắt từng bước: 'Đề bài đã cho ta những đại lượng nào?', 'Để tính đại lượng này, ta cần mối liên hệ với định luật nào?'.\n"
-            "- Chỉ ra các gợi ý công thức và hướng dẫn học sinh tự thế số tính toán."
+            "- Đặt câu hỏi dẫn dắt từng bước để học sinh tự suy nghĩ và khám phá.\n"
+            "- Gợi ý các định luật, công thức nền tảng và phương pháp tiếp cận."
         )
     elif mode == "deep_dive":
         pedagogical_instructions = (
@@ -1515,15 +1599,21 @@ def ai_chat_endpoint(req: AIChatRequest):
             except Exception:
                 drawn_svg = None
 
-        try:
-            drawn_image = llm.cloudflare_generate_image(q)
-        except Exception:
+        is_realistic_art = any(k in q.lower() for k in ["3d", "flux", "nghệ thuật", "nghe thuat", "ảnh thật", "chân thực", "realistic"])
+        if not drawn_svg or is_realistic_art:
+            try:
+                drawn_image = llm.cloudflare_generate_image(q)
+            except Exception:
+                drawn_image = None
+        else:
             drawn_image = None
 
-        if not drawn_image and drawn_svg:
-            import base64
-            b64_svg = base64.b64encode(drawn_svg.encode("utf-8")).decode("utf-8")
-            drawn_image = f"data:image/svg+xml;base64,{b64_svg}"
+    if drawn_svg:
+        system_prompt += (
+            "\nLƯU Ý VỀ HÌNH VẼ:\n"
+            "- Hệ thống đã tự động dựng sơ đồ hình học/vectơ chính xác 100% đi kèm cho bài toán.\n"
+            "- Trong lời giải, hãy kết hợp đối chiếu các đỉnh, cạnh, góc, đường phụ trên hình vẽ để lời giải trực quan và sinh động nhất.\n"
+        )
 
     # 5. Gửi sang Cloudflare Workers AI
     try:
@@ -1635,12 +1725,30 @@ def ai_chat_stream_endpoint(req: AIChatRequest):
     rag_context = "\n".join(rag_text_parts) if rag_text_parts else "Chưa có công thức trực tiếp tương ứng."
 
     mode = req.pedagogical_mode.lower()
-    if mode == "socratic":
+    solve_keywords = [
+        "giải", "giai", "lời giải", "loi giai", "hãy giải", "giải bài", "giai bai",
+        "giải giúp", "giai giup", "giải hộ", "giai ho", "hướng dẫn giải", "đáp án",
+        "dap an", "kết quả", "ket qua", "tính", "tinh", "tìm", "tim", "chứng minh",
+        "chung minh", "bài giải", "bài toán", "bai toan", "solve", "solution", "calculate"
+    ]
+    is_explicit_solve = any(k in q_lower for k in solve_keywords)
+
+    if is_explicit_solve:
+        pedagogical_instructions = (
+            "YÊU CẦU QUAN TRỌNG: NGƯỜI HỌC ĐANG YÊU CẦU GIẢI BÀI TOÁN / CẦN LỜI GIẢI CHI TIẾT.\n"
+            "- BẮT BUỘC trình bày LỜI GIẢI CHI TIẾT ĐẦY ĐỦ TỪNG BƯỚC rõ ràng, mạch lạc, chuẩn mực sư phạm.\n"
+            "- TUYỆT ĐỐI KHÔNG từ chối giải, không được chỉ hỏi ngược lại làm học sinh bế tắc.\n"
+            "- Cấu trúc lời giải hoàn chỉnh gồm 4 phần:\n"
+            "  1. **Tóm tắt đề bài & Định hướng**: Xác định giả thiết, kết luận và công thức/định lý nền tảng áp dụng.\n"
+            "  2. **Lời giải chi tiết từng bước**: Trình bày tuần tự từng bước biến đổi đại số, giải tích hoặc vật lý/hóa học; bắt buộc dùng công thức KaTeX ($...$ và $$...$$); thay số và tính toán rõ ràng.\n"
+            "  3. **Kết luận & Đáp số**: Đóng khung hoặc ghi rõ đáp số/kết quả cuối cùng.\n"
+            "  4. **Lưu ý & Bản chất STEM**: Nhấn mạnh bản chất khoa học hoặc mẹo tránh bẫy sai lầm để khắc sâu kiến thức."
+        )
+    elif mode == "socratic":
         pedagogical_instructions = (
             "CHẾ ĐỘ SƯ PHẠM: SOCRATIC (GỢI MỞ TƯ DUY — MẶC ĐỊNH HỌC ĐƯỜNG).\n"
-            "- TUYỆT ĐỐI KHÔNG giải hộ bài toán hoặc đưa đáp số cuối cùng ngay lập tức.\n"
-            "- Hãy đặt câu hỏi dẫn dắt từng bước: 'Đề bài đã cho ta những đại lượng nào?', 'Để tính đại lượng này, ta cần mối liên hệ với định luật nào?'.\n"
-            "- Chỉ ra các gợi ý công thức và hướng dẫn học sinh tự thế số tính toán."
+            "- Đặt câu hỏi dẫn dắt từng bước để học sinh tự suy nghĩ và khám phá.\n"
+            "- Gợi ý các định luật, công thức nền tảng và phương pháp tiếp cận."
         )
     elif mode == "deep_dive":
         pedagogical_instructions = (
@@ -1649,7 +1757,7 @@ def ai_chat_stream_endpoint(req: AIChatRequest):
             "- Dùng ký hiệu KaTeX đầy đủ, giải thích chi tiết các bước biến đổi giải tích và điều kiện biên.\n"
             "- Nêu bật ý nghĩa vật lý/hóa học ẩn sau các đại số biểu tượng."
         )
-    else:
+    else:  # scholarship
         pedagogical_instructions = (
             "CHẾ ĐỘ SƯ PHẠM: SCHOLARSHIP (SĂN HỌC BỔNG QUỐC TẾ & NGHIÊN CỨU STEM).\n"
             "- Mở rộng bài toán ra ứng dụng nghiên cứu thực tiễn (công nghệ bán dẫn, biến đổi khí hậu, sinh học phân tử).\n"
@@ -1690,15 +1798,21 @@ def ai_chat_stream_endpoint(req: AIChatRequest):
             except Exception:
                 drawn_svg = None
 
-        try:
-            drawn_image = llm.cloudflare_generate_image(q)
-        except Exception:
+        is_realistic_art = any(k in q.lower() for k in ["3d", "flux", "nghệ thuật", "nghe thuat", "ảnh thật", "chân thực", "realistic"])
+        if not drawn_svg or is_realistic_art:
+            try:
+                drawn_image = llm.cloudflare_generate_image(q)
+            except Exception:
+                drawn_image = None
+        else:
             drawn_image = None
 
-        if not drawn_image and drawn_svg:
-            import base64
-            b64_svg = base64.b64encode(drawn_svg.encode("utf-8")).decode("utf-8")
-            drawn_image = f"data:image/svg+xml;base64,{b64_svg}"
+    if drawn_svg:
+        system_prompt += (
+            "\nLƯU Ý VỀ HÌNH VẼ:\n"
+            "- Hệ thống đã tự động dựng sơ đồ hình học/vectơ chính xác 100% đi kèm cho bài toán.\n"
+            "- Trong lời giải, hãy kết hợp đối chiếu các đỉnh, cạnh, góc, đường phụ trên hình vẽ để lời giải trực quan và sinh động nhất.\n"
+        )
 
     def event_generator():
         initial_meta = {
@@ -1784,12 +1898,15 @@ def ai_vision_solve_endpoint(req: AIVisionSolveRequest):
     if not req.image_base64:
         raise HTTPException(status_code=400, detail="Ảnh chụp không được để trống")
 
-    prompt = req.prompt or (
-        "Bạn là Chuyên gia Khảo thí Khoa học AISTEM X (aistemx.com). Hãy đọc ảnh đề bài này và thực hiện:\n"
-        "1. Trích xuất lại đề bài bằng Tiếng Việt và công thức toán học/hóa học chuẩn KaTeX ($...$).\n"
-        "2. Xác định các đại lượng đã cho và đại lượng cần tìm.\n"
-        "3. Hướng dẫn các bước tư duy bản chất để học sinh tự tìm ra kết quả."
+    prompt = (
+        "Bạn là Chuyên gia Khảo thí & Giảng dạy Khoa học AISTEM X (aistemx.com). Hãy đọc ảnh đề bài này và thực hiện đầy đủ:\n"
+        "1. Trích xuất chính xác đề bài bằng Tiếng Việt và công thức toán học/khoa học chuẩn KaTeX ($...$).\n"
+        "2. Tóm tắt các đại lượng đã cho và đại lượng cần tìm.\n"
+        "3. LỜI GIẢI CHI TIẾT TỪNG BƯỚC: Trình bày đầy đủ các bước giải, định lý/công thức áp dụng, biến đổi KaTeX và tính toán ra đáp số cuối cùng.\n"
+        "4. Kết luận đáp số và lưu ý trọng tâm bản chất bài toán.\n"
     )
+    if req.prompt:
+        prompt += f"\nYêu cầu thêm từ người học: {req.prompt}"
 
     try:
         res = llm.cloudflare_vision(prompt=prompt, image_bytes=req.image_base64, max_tokens=1500)

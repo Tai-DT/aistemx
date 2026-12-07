@@ -315,7 +315,6 @@ export const AiTutorModal: FC<AiTutorModalProps> = ({ isOpen, onClose, initialQu
         let activeModel = model;
         if (isDrawingIntent && model !== 'flux-drawing') {
           activeModel = 'flux-drawing';
-          setModel('flux-drawing');
         }
 
         const botMsgId = 'bot-' + Date.now();
@@ -379,7 +378,7 @@ export const AiTutorModal: FC<AiTutorModalProps> = ({ isOpen, onClose, initialQu
                             model: item.model || m.model,
                             svg: item.svg || m.svg,
                             drawing_engine: item.drawing_engine || m.drawing_engine,
-                            image_url: item.image_url || m.image_url,
+                            image_url: item.svg ? undefined : (item.image_url || m.image_url),
                           }
                         : m
                     )
@@ -421,7 +420,7 @@ export const AiTutorModal: FC<AiTutorModalProps> = ({ isOpen, onClose, initialQu
                     model: fallbackData.model || m.model,
                     svg: fallbackData.svg || m.svg,
                     drawing_engine: fallbackData.drawing_engine || m.drawing_engine,
-                    image_url: fallbackData.image_url || m.image_url,
+                    image_url: fallbackData.svg ? undefined : (fallbackData.image_url || m.image_url),
                   }
                 : m
             )
@@ -986,8 +985,8 @@ export const AiTutorModal: FC<AiTutorModalProps> = ({ isOpen, onClose, initialQu
                 </div>
               )}
 
-              {/* Minh họa 3D / Nghệ thuật (FLUX.1 AI) */}
-              {msg.image_url && (
+              {/* Minh họa 3D / Nghệ thuật (FLUX.1 AI) - Chỉ hiển thị khi chưa có sơ đồ SVG để tránh bị lặp ảnh */}
+              {msg.image_url && !msg.svg && (
                 <div
                   style={{
                     maxWidth: '85%',
